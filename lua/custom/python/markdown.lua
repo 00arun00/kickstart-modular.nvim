@@ -287,9 +287,27 @@ function M.toggle()
   M.update()
 end
 
+function M.is_notebook(buf) return vim.api.nvim_buf_get_name(buf):match '%.ipynb$' ~= nil or #scan(buf) > 0 end
+
+function M.detach(buf)
+  local state = states[buf]
+  if not state then return end
+  states[buf] = nil
+  for _, cell in ipairs(state.cells) do
+    dispose(cell)
+  end
+  pcall(vim.api.nvim_del_augroup_by_name, 'python-markdown-' .. buf)
+  if vim.api.nvim_buf_is_valid(buf) then vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1) end
+  for win, original in pairs(state.windows) do
+    if vim.api.nvim_win_is_valid(win) and vim.api.nvim_win_get_buf(win) == buf then
+      vim.wo[win].conceallevel, vim.wo[win].concealcursor, vim.wo[win].linebreak = original[1], original[2], original[3]
+    end
+  end
+end
+
 function M.attach(buf)
   if states[buf] or vim.bo[buf].filetype ~= 'python' or vim.bo[buf].buftype ~= '' then return end
-  if not vim.api.nvim_buf_get_name(buf):match '%.ipynb$' and #scan(buf) == 0 then return end
+  if not M.is_notebook(buf) then return end
   require 'render-markdown'
   states[buf] = { enabled = true, cells = {}, windows = {} }
   local pending = false
@@ -327,13 +345,7 @@ function M.attach(buf)
     buffer = buf,
     group = group,
     once = true,
-    callback = function()
-      for _, cell in ipairs(states[buf].cells) do
-        dispose(cell)
-      end
-      states[buf] = nil
-      vim.api.nvim_del_augroup_by_id(group)
-    end,
+    callback = function() M.detach(buf) end,
   })
   vim.api.nvim_create_autocmd({ 'VimResized', 'WinResized' }, { group = group, callback = update })
   vim.api.nvim_create_autocmd('ColorScheme', {
@@ -354,6 +366,8 @@ function M.setup()
     group = group,
     pattern = 'python',
     callback = function(ev)
+      -- A notebook reloaded as a plain script hands the buffer back.
+      if states[ev.buf] and not M.is_notebook(ev.buf) then M.detach(ev.buf) end
       vim.schedule(function() M.attach(ev.buf) end)
     end,
   })
