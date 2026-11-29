@@ -198,6 +198,15 @@
       ]
     },
     {
+      "file": "tests/notebook_release.py",
+      "language": "python",
+      "suite": "integration",
+      "timeout": 60,
+      "args": [
+        "{project}"
+      ]
+    },
+    {
       "file": "tests/notebook_markdown.py",
       "language": "python",
       "suite": "integration",
