@@ -59,6 +59,13 @@ same('c', math_in('c', { '/* $p(x) = \\frac{1}{Z}$ */', '// mean $\\mu$', 'int x
 same('sh', math_in('sh', { '# cost $c^2$', 'echo "$HOME"' }), { '$c^2$' })
 same('rust', math_in('rust', { '/// doc $\\sum_i x_i$', 'fn main() {}' }), { '$\\sum_i x_i$' })
 
+-- Pandoc's rule: no whitespace just inside `$...$`, so unrelated dollar signs
+-- in one comment are not paired into an equation. Markdown follows it too.
+same('sh', math_in('sh', { '# Requires $HOME and $XDG_CONFIG_HOME' }), {})
+same('python', math_in('python', { '# export $PATH or $PYTHONPATH first' }), {})
+same('lua', math_in('lua', { '-- costs $5 or $10' }), {})
+same('markdown', math_in('markdown', { 'Inline $x^2$ but not $ y $.' }), { '$x^2$' })
+
 -- Snacks conceals the source behind each image; that needs conceallevel > 0,
 -- but only while the buffer has math. Notebooks keep their own settings.
 local code_math = require 'custom.code_math'
@@ -99,6 +106,18 @@ vim.api.nvim_buf_set_lines(cells, 1, 2, false, { 'x = 1' })
 assert(level(cells) == 0, 'conceallevel stayed raised after the math was removed')
 vim.api.nvim_buf_delete(cells, { force = true })
 
+-- A split copies the raised level; both windows drop back once math is gone.
+local split = open('split.py', 'python', { 'x = 1  # $\\alpha$' })
+assert(level(split) == 2)
+vim.cmd 'split'
+vim.api.nvim_buf_set_lines(split, 0, 1, false, { 'x = 1' })
+level(split)
+for _, win in ipairs(vim.fn.win_findbuf(split)) do
+  assert(vim.wo[win].conceallevel == 0, 'a split window kept conceallevel=2 after the math was removed')
+end
+vim.cmd 'only'
+vim.api.nvim_buf_delete(split, { force = true })
+
 -- Notebooks and Markdown-cell scripts belong to custom.python.markdown.
 for _, case in ipairs {
   { 'notebook.ipynb', { '# %%', 'x = 1  # $\\alpha$' } },
@@ -106,6 +125,9 @@ for _, case in ipairs {
 } do
   local buf = open(case[1], 'python', case[2])
   assert(level(buf) == 0, case[1] .. ': code_math changed conceallevel in a notebook')
+  -- The Python images query would otherwise attach Snacks' inline renderer
+  -- and draw notebook math a second time.
+  assert(vim.b[buf].snacks_image_attached == true, case[1] .. ': Snacks would render notebook math itself')
   vim.api.nvim_buf_delete(buf, { force = true })
 end
 

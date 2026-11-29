@@ -14,10 +14,10 @@ local M = {}
 M.filetypes = { 'python', 'lua', 'c', 'sh', 'bash', 'rust' }
 
 local DELAY = 200
-local states = {} ---@type table<integer, {timer: uv.uv_timer_t, saved: table<integer, integer>}>
+local states = {} ---@type table<integer, {timer: uv.uv_timer_t, saved: table<integer, integer>, raised: boolean}>
 
 -- Notebooks are left to custom.python.markdown, which already manages their
--- conceal settings and renders their Markdown cells.
+-- conceal settings and renders their Markdown cells itself.
 local function notebook(buf) return vim.bo[buf].filetype == 'python' and require('custom.python.markdown').applies(buf) end
 
 local function apply(buf, has_math)
@@ -27,14 +27,18 @@ local function apply(buf, has_math)
     -- `local` scope changes only this buffer's value in the window, so other
     -- buffers shown there later keep their own setting.
     local opts = { scope = 'local', win = win }
-    if has_math and state.saved[win] == nil then
-      state.saved[win] = vim.api.nvim_get_option_value('conceallevel', opts)
+    if has_math then
+      if state.saved[win] == nil then state.saved[win] = vim.api.nvim_get_option_value('conceallevel', opts) end
       vim.api.nvim_set_option_value('conceallevel', 2, opts)
-    elseif not has_math and state.saved[win] ~= nil then
-      vim.api.nvim_set_option_value('conceallevel', state.saved[win], opts)
-      state.saved[win] = nil
+    elseif state.raised then
+      -- A `:split` copies the raised level into a window with nothing saved;
+      -- that window goes back to its own global value.
+      local original = state.saved[win] or vim.api.nvim_get_option_value('conceallevel', { scope = 'global', win = win })
+      vim.api.nvim_set_option_value('conceallevel', original, opts)
     end
   end
+  if not has_math then state.saved = {} end
+  state.raised = has_math
 end
 
 ---@param buf integer
@@ -64,8 +68,16 @@ end
 
 ---@param buf integer
 function M.attach(buf)
-  if states[buf] or not vim.api.nvim_buf_is_valid(buf) or notebook(buf) then return end
-  states[buf] = { timer = assert(vim.uv.new_timer()), saved = {} }
+  if states[buf] or not vim.api.nvim_buf_is_valid(buf) then return end
+  if notebook(buf) then
+    -- The Python images query makes Snacks attach its inline renderer to every
+    -- Python buffer (it schedules that from its own FileType autocmd, so this
+    -- runs first). Notebooks already draw their math through Markdown shadow
+    -- buffers; mark them attached so Snacks leaves them exactly as before.
+    vim.b[buf].snacks_image_attached = true
+    return
+  end
+  states[buf] = { timer = assert(vim.uv.new_timer()), saved = {}, raised = false }
   local group = vim.api.nvim_create_augroup('custom-code-math-' .. buf, { clear = true })
   vim.api.nvim_create_autocmd({ 'BufWinEnter', 'TextChanged', 'InsertLeave' }, {
     group = group,
@@ -76,7 +88,7 @@ function M.attach(buf)
     group = group,
     buffer = buf,
     callback = function(ev)
-      -- A filetype change re-runs attach for the new type, if it has math.
+      -- Switching to another filetype with math injections keeps this state.
       if ev.event == 'FileType' and vim.tbl_contains(M.filetypes, ev.match) then return end
       states[buf].timer:close()
       apply(buf, false)
