@@ -287,13 +287,9 @@ function M.toggle()
   M.update()
 end
 
--- Notebooks and percent-scripts with Markdown cells. This module owns their
--- window conceal settings; custom.code_math leaves them alone.
-function M.applies(buf) return vim.api.nvim_buf_get_name(buf):match '%.ipynb$' ~= nil or #scan(buf) > 0 end
-
 function M.attach(buf)
   if states[buf] or vim.bo[buf].filetype ~= 'python' or vim.bo[buf].buftype ~= '' then return end
-  if not M.applies(buf) then return end
+  if not vim.api.nvim_buf_get_name(buf):match '%.ipynb$' and #scan(buf) == 0 then return end
   require 'render-markdown'
   states[buf] = { enabled = true, cells = {}, windows = {} }
   local pending = false
