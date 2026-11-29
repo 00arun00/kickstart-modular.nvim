@@ -13,6 +13,12 @@
       "timeout": 30
     },
     {
+      "file": "tests/code_comment_math.lua",
+      "language": "lua",
+      "suite": "integration",
+      "timeout": 90
+    },
+    {
       "file": "tests/markdown_lists.lua",
       "language": "lua",
       "suite": "integration",

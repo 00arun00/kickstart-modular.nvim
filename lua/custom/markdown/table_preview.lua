@@ -291,7 +291,8 @@ function M.open()
     return vim.notify('Math table preview requires Ghostty or Kitty with inline image support.', vim.log.levels.WARN)
   end
   local tick = vim.api.nvim_buf_get_changedtick(source)
-  Snacks.image.doc.find(source, function(equations)
+  -- The note's own finder, so the preview applies the note's math rules.
+  require('custom.markdown.document').find_note(source, function(equations)
     if not vim.api.nvim_buf_is_valid(source) or vim.api.nvim_buf_get_changedtick(source) ~= tick then
       return vim.notify('The table changed while parsing; run :MarkdownMathTable again.', vim.log.levels.INFO)
     end

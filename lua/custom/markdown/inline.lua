@@ -3,12 +3,15 @@ local M = {}
 local installed = false
 local font_pt, above_em, below_em = 12, 0.95, 0.4
 
+-- Notes, and code comments drawn by custom.code_math, share this sizing.
 local function inline(buf, text)
-  if vim.bo[buf].filetype ~= 'markdown' or text:sub(1, 1) ~= '$' or text:sub(1, 2) == '$$' or text:sub(-1) ~= '$' or text:find '\n' then return false end
+  local owner = vim.bo[buf].filetype == 'markdown' or require('custom.code_math').owns(buf)
+  if not owner or text:sub(1, 1) ~= '$' or text:sub(1, 2) == '$$' or text:sub(-1) ~= '$' or text:find '\n' then return false end
   return true
 end
 
 local function in_table(buf, row, col)
+  if vim.bo[buf].filetype ~= 'markdown' then return false end
   local parser = vim.treesitter.get_parser(buf, 'markdown')
   local node = parser:parse()[1]:root():named_descendant_for_range(row, col, row, col)
   while node do

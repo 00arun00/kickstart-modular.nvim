@@ -47,6 +47,8 @@ function M.build(buf, equations)
   M.release(states[buf])
   local state = { buf = buf, tick = vim.api.nvim_buf_get_changedtick(buf), tables = {}, images = {}, grids = {} }
   states[buf] = state
+  -- Code buffers (custom.code_math) have no Markdown tables.
+  if vim.bo[buf].filetype ~= 'markdown' then return state end
   local parser = vim.treesitter.get_parser(buf, 'markdown')
   local query = vim.treesitter.query.parse('markdown', '(pipe_table) @table')
   for _, node in query:iter_captures(parser:parse()[1]:root(), buf) do

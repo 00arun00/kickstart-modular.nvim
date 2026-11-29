@@ -10,6 +10,7 @@ return {
       require('custom.markdown.math').setup()
       require('custom.markdown.document').setup()
       require('custom.markdown.reading').setup_snacks()
+      require('custom.code_math').setup()
     end,
     ---@module 'snacks'
     ---@type snacks.Config
@@ -80,7 +81,10 @@ return {
         resolve = function(file, src) return require('custom.markdown.images').resolve(file, src) end,
         doc = {
           auto_resize = true,
-          on_update_pre = function(placement) require('custom.markdown.math').prepare(placement) end,
+          on_update_pre = function(placement)
+            require('custom.markdown.math').prepare(placement)
+            require('custom.code_math').prepare(placement)
+          end,
           -- Conceal charts as well as math, so a mermaid diagram is rendered
           -- in place of its source and the source returns when the cursor
           -- moves into it.
