@@ -10,6 +10,7 @@ return {
       require('custom.markdown.math').setup()
       require('custom.markdown.document').setup()
       require('custom.markdown.reading').setup_snacks()
+      require('custom.code_math').setup()
     end,
     ---@module 'snacks'
     ---@type snacks.Config
