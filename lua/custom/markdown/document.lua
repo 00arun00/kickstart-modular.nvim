@@ -6,11 +6,33 @@ local style = 0
 local Controller = {}
 Controller.__index = Controller
 
+-- A controller serves a Markdown note, or a code buffer whose math comes from
+-- its own `find` (custom.code_math).
 local function valid(self)
-  return not self.closed and vim.api.nvim_buf_is_valid(self.buf) and vim.api.nvim_buf_is_loaded(self.buf) and vim.bo[self.buf].filetype == 'markdown'
+  return not self.closed
+    and vim.api.nvim_buf_is_valid(self.buf)
+    and vim.api.nvim_buf_is_loaded(self.buf)
+    and (self.find or vim.bo[self.buf].filetype == 'markdown')
 end
 
 local function editing(self) return vim.api.nvim_get_current_buf() == self.buf and require('custom.markdown.reading').is_editing() end
+
+-- Notes (Markdown files) follow pandoc's inline-math rule. Notebook Markdown
+-- cells render through their own shadow buffers and never come here.
+function M.find_note(buf, callback)
+  if vim.bo[buf].buftype ~= '' then return Snacks.image.doc.find(buf, callback) end
+  Snacks.image.doc.find(buf, function(items)
+    local code_math = require 'custom.code_math'
+    callback(vim.tbl_filter(function(item)
+      local r = item.range
+      if item.type ~= 'math' or not r or r[1] ~= r[3] then return true end
+      local line = vim.api.nvim_buf_get_lines(buf, r[1] - 1, r[1], false)[1] or ''
+      local text = line:sub(r[2] + 1, r[4])
+      if text:sub(1, 2) == '$$' or not text:match '^%$.*%$$' then return true end
+      return code_math.inline_ok(text:sub(2, 2), text:sub(-2, -2), line:sub(r[4] + 1, r[4] + 1))
+    end, items))
+  end)
+end
 
 local function convert(src, callback)
   if converting[src] then
@@ -64,7 +86,9 @@ function Controller:conceal()
     local row, other = vim.fn.line '.', vim.fn.line '.'
     if mode == 'v' or mode == 'V' or mode == '\22' then other = vim.fn.line 'v' end
     local from, to = math.min(row, other), math.max(row, other)
-    local reveal = current and (reading.is_enabled() and editing(self) or not reading.is_enabled() and not vim.wo.concealcursor:find(mode:lower(), 1, true))
+    -- Code buffers follow reading mode's rule: source shows only while typing.
+    local typing_only = self.find or reading.is_enabled()
+    local reveal = current and (typing_only and editing(self) or not typing_only and not vim.wo.concealcursor:find(mode:lower(), 1, true))
     for _, placement in pairs(self.imgs) do
       local range = placement.opts.range
       if reveal and placement.opts.conceal and range and from <= range[3] and to >= range[1] then
@@ -142,6 +166,7 @@ function Controller:_publish(items, failed, version)
   for _, placement in pairs(previous) do
     retire(placement)
   end
+  if self.on_publish then self.on_publish(vim.tbl_count(self.imgs)) end
   -- The instance method debounces updates. Establish this complete revision
   -- through Snacks' native implementation before marking the document ready.
   for _, placement in pairs(self.imgs) do
@@ -195,7 +220,7 @@ function Controller:_start()
   self.tick, self.style = vim.api.nvim_buf_get_changedtick(self.buf), style
   self.phase = 'discovering'
   local version = self.version
-  local ok, err = pcall(Snacks.image.doc.find, self.buf, function(items)
+  local ok, err = pcall(self.find or M.find_note, self.buf, function(items)
     self.parsing = false
     if not self:_current(version) then
       if valid(self) and self.dirty then self:update() end
@@ -212,8 +237,39 @@ function Controller:_start()
   end
 end
 
+-- Code buffers keep their images through edits. Normal-mode edits wait for
+-- TextChanged to re-render the buffer. While typing (`o` and `cc` edit just
+-- before Insert starts), one scheduled pass per tick retires the placements on
+-- the rows edited since the last pass and re-anchors the rest: Snacks redraws
+-- a placement from `opts.range`, fixed when it was created, so it is taken
+-- back from the first extmark, which moves with the text. A placement that has
+-- not drawn yet, or whose source was deleted, cannot be anchored and retires.
+function Controller:_edit(first, old, new)
+  local rows = self.edited
+  -- Rows below this change move with it.
+  self.edited = rows and { math.min(rows[1], first), math.max(rows[2] > first and rows[2] + new - old or rows[2], new) } or { first, new }
+  if rows then return end
+  vim.schedule(function()
+    rows, self.edited = self.edited, nil
+    if not (valid(self) and editing(self)) then return end
+    local ns = Snacks.image.placement.ns
+    for id, placement in pairs(self.imgs) do
+      local mark = placement.eids[1] and vim.api.nvim_buf_get_extmark_by_id(self.buf, ns, placement.eids[1], { details = true }) or {}
+      local r = mark[1] and not mark[3].invalid and mark[3].end_row and { mark[1] + 1, mark[2], mark[3].end_row + 1, mark[3].end_col }
+      if r and (r[1] > math.max(rows[2], rows[1] + 1) or r[3] <= rows[1]) then
+        placement.opts.range, placement.opts.pos = r, { r[1], r[2] }
+      else
+        retire(placement)
+        self.imgs[id] = nil
+      end
+    end
+    self:conceal()
+  end)
+end
+
 function Controller:update(force)
   if not valid(self) then return self:close() end
+  if self.find and editing(self) and not force then return self:conceal() end
   local changed = self.tick ~= vim.api.nvim_buf_get_changedtick(self.buf)
   if force or changed or self.style ~= style then
     if not self.dirty or force then self.version = self.version + 1 end
@@ -257,17 +313,20 @@ function M.status(buf)
   return self and self:status() or nil
 end
 
-function M.new(buf)
+---@param opts? {find?: fun(buf: integer, callback: fun(items: snacks.image.match[])), on_publish?: fun(count: integer)}
+function M.new(buf, opts)
   buf = buf == 0 and vim.api.nvim_get_current_buf() or buf
   if documents[buf] then return documents[buf] end
   M.setup()
   local self =
     setmetatable({ buf = buf, imgs = {}, idx = {}, version = 0, failures = {}, phase = 'discovering', total = 0, completed = 0, failed = 0 }, Controller)
+  self.find, self.on_publish = opts and opts.find, opts and opts.on_publish
   documents[buf] = self
   self.group = vim.api.nvim_create_augroup('custom-markdown-document-' .. buf, { clear = true })
   vim.api.nvim_buf_attach(buf, false, {
-    on_lines = function()
+    on_lines = function(_, _, _, first, old, new)
       if not valid(self) then return true end
+      if self.find then return self:_edit(first, old, new) end
       -- Old range coordinates no longer describe the edited source. Retire its
       -- decorations immediately; the next reading revision is built afterward.
       self.version = self.version + 1
@@ -282,7 +341,9 @@ function M.new(buf)
     buffer = buf,
     callback = function() self:update() end,
   })
-  vim.api.nvim_create_autocmd('CursorMoved', { group = self.group, buffer = buf, callback = function() self:conceal() end })
+  -- Notes keep master's insert behaviour: everything stays hidden while editing.
+  local moved = self.find and { 'CursorMoved', 'CursorMovedI' } or 'CursorMoved'
+  vim.api.nvim_create_autocmd(moved, { group = self.group, buffer = buf, callback = function() self:conceal() end })
   vim.api.nvim_create_autocmd({ 'BufUnload', 'BufWipeout' }, { group = self.group, buffer = buf, callback = function() self:close() end })
   vim.api.nvim_create_autocmd({ 'BufWinEnter', 'WinEnter' }, {
     group = self.group,
